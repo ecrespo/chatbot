@@ -1,0 +1,212 @@
+name: Docker Hub publish
+
+# Rebuilds and publishes the multi-arch Docker image (linux/amd64 + linux/arm64)
+# to Docker Hub without cutting a new PyPI release.
+#
+# - Weekly schedule (main): rebuilds without Docker layer cache (`no-cache: true`,
+#   `pull: true`) to pick up OS security patches from `python:3.13-slim` and `apt`,
+#   refreshing `X.Y.Z`, `X.Y` and `latest` from `pyproject.toml`.
+# - Manual dispatch: optionally pass a custom `tag` (e.g. `edge`, allowed from any
+#   branch without moving `latest`) or leave `tag` empty on `main` to refresh the
+#   current version tags.
+
+on:
+  schedule:
+    # Weekly on Sunday at 04:17 UTC (offset from Monday Security/Dependabot runs).
+    - cron: "17 4 * * 0"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Custom tag (e.g. edge). Empty = version from pyproject.toml on main (X.Y.Z, X.Y, latest)"
+        required: false
+        default: ""
+        type: string
+      no_cache:
+        description: "Rebuild without Docker layer cache (recommended for OS security patches)"
+        required: false
+        default: true
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docker-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  UV_PYTHON_PREFERENCE: only-managed
+  IMAGE: docker.io/${{ vars.DOCKERHUB_NAMESPACE || 'ecrespo' }}/reflex-chatbot
+
+jobs:
+  quality:
+    uses: ./.github/workflows/quality.yml
+
+  security:
+    uses: ./.github/workflows/security.yml
+    permissions:
+      contents: read
+      pull-requests: write
+      security-events: write
+
+  prepare:
+    name: Resolve image tags
+    needs: [quality, security]
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.tags.outputs.version }}
+      tags_json: ${{ steps.tags.outputs.tags_json }}
+      inspect_tag: ${{ steps.tags.outputs.inspect_tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.13"
+      - name: Compute tags
+        id: tags
+        env:
+          CUSTOM_TAG: ${{ inputs.tag }}
+          IMAGE: ${{ env.IMAGE }}
+        run: |
+          project=$(uv run --no-project python -c "import tomllib; print(tomllib.load(open('pyproject.toml', 'rb'))['project']['version'])")
+          module=$(sed -nE 's/^__version__ = "([^"]+)"/\1/p' reflex_chatbot/__init__.py)
+          [ "$project" = "$module" ] \
+            || { echo "::error::pyproject.toml ($project) and __version__ ($module) must match"; exit 1; }
+
+          if [ -n "$CUSTOM_TAG" ]; then
+            if [[ ! "$CUSTOM_TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+              echo "::error::invalid Docker tag '${CUSTOM_TAG}'"
+              exit 1
+            fi
+            tags_json=$(jq -cn --arg img "$IMAGE" --arg t "$CUSTOM_TAG" '[$img + ":" + $t]')
+            inspect_tag="${IMAGE}:${CUSTOM_TAG}"
+            version="$CUSTOM_TAG"
+          else
+            if [ "$GITHUB_REF" != "refs/heads/main" ]; then
+              echo "::error::publishing release tags requires running on main (or set a custom 'tag' input such as 'edge')"
+              exit 1
+            fi
+            if [[ "$project" =~ ^([0-9]+\.[0-9]+)\.[0-9]+$ ]]; then
+              major_minor="${BASH_REMATCH[1]}"
+              tags_json=$(jq -cn --arg img "$IMAGE" --arg v "$project" --arg mm "$major_minor" \
+                '[$img + ":" + $v, $img + ":" + $mm, $img + ":latest"]')
+            else
+              tags_json=$(jq -cn --arg img "$IMAGE" --arg v "$project" '[$img + ":" + $v]')
+            fi
+            inspect_tag="${IMAGE}:${project}"
+            version="$project"
+          fi
+
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "tags_json=${tags_json}" >> "$GITHUB_OUTPUT"
+          echo "inspect_tag=${inspect_tag}" >> "$GITHUB_OUTPUT"
+          echo "Publishing tags: ${tags_json}"
+
+  docker-build:
+    name: Docker image (${{ matrix.platform }})
+    needs: prepare
+    runs-on: ${{ matrix.runner }}
+    environment: dockerhub
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Image labels
+        id: meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
+        with:
+          images: ${{ env.IMAGE }}
+          labels: |
+            org.opencontainers.image.version=${{ needs.prepare.outputs.version }}
+      - name: Build and push by digest
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: ${{ matrix.platform }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
+          pull: true
+          no-cache: ${{ github.event_name == 'schedule' || inputs.no_cache }}
+          provenance: mode=max
+          sbom: true
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+          MATRIX_PLATFORM: ${{ matrix.platform }}
+        run: |
+          mkdir -p /tmp/digests
+          touch "/tmp/digests/${DIGEST#sha256:}"
+          echo "PLATFORM_PAIR=${MATRIX_PLATFORM//\//-}" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: digest-${{ env.PLATFORM_PAIR }}
+          path: /tmp/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  publish-docker:
+    name: Publish to Docker Hub
+    needs: [prepare, docker-build]
+    runs-on: ubuntu-latest
+    environment:
+      name: dockerhub
+      url: https://hub.docker.com/r/${{ vars.DOCKERHUB_NAMESPACE || 'ecrespo' }}/reflex-chatbot
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: /tmp/digests
+          pattern: digest-*
+          merge-multiple: true
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Create the multi-arch manifest (amd64 + arm64)
+        working-directory: /tmp/digests
+        env:
+          IMAGE: ${{ env.IMAGE }}
+          TAGS_JSON: ${{ needs.prepare.outputs.tags_json }}
+        run: |
+          args=()
+          while IFS= read -r tag; do
+            args+=(-t "$tag")
+          done < <(jq -r '.[]' <<< "$TAGS_JSON")
+          for digest in *; do
+            args+=("${IMAGE}@sha256:${digest}")
+          done
+          docker buildx imagetools create "${args[@]}"
+      - name: Inspect
+        env:
+          INSPECT_TAG: ${{ needs.prepare.outputs.inspect_tag }}
+        run: docker buildx imagetools inspect "$INSPECT_TAG"
+      - name: Update the Docker Hub description
+        if: github.ref == 'refs/heads/main' && !inputs.tag
+        continue-on-error: true
+        uses: peter-evans/dockerhub-description@1b9a80c056b620d92cedb9d9b5a223409c68ddfa # v5.0.0
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ vars.DOCKERHUB_NAMESPACE || 'ecrespo' }}/reflex-chatbot
+          short-description: Reflex chatbot for Ollama, LM Studio, llama.cpp, OpenRouter and OmniRoute
+          readme-filepath: docs/DOCKER.md
+          enable-url-completion: true
