@@ -20,10 +20,12 @@ a request is made.
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit, urlunsplit
 
 from dotenv import load_dotenv
 
@@ -42,8 +44,27 @@ __all__ = [
     "Provider",
     "Settings",
     "get_provider",
+    "redact_url",
     "settings",
 ]
+
+
+def redact_url(url: str) -> str:
+    """Return ``url`` without embedded ``user:password@`` credentials."""
+    if not url or "@" not in url:
+        return url
+    parts = urlsplit(url)
+    if parts.username is None and parts.password is None:
+        return url
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    try:
+        port = parts.port
+    except ValueError:
+        port = None
+    netloc = f"{host}:{port}" if port is not None else host
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 # --------------------------------------------------------------------- #
@@ -68,9 +89,10 @@ def _env_float(name: str, default: float | None) -> float | None:
     if not value:
         return default
     try:
-        return float(value)
+        parsed = float(value)
     except ValueError:
         return default
+    return parsed if math.isfinite(parsed) else default
 
 
 def _env_int(name: str, default: int | None) -> int | None:
@@ -121,6 +143,11 @@ class Provider:
     requires_key: bool = False
     # Short hint shown when the provider cannot be reached.
     help: str = ""
+
+    @property
+    def display_url(self) -> str:
+        """Base URL safe to show in the UI and error messages (no credentials)."""
+        return redact_url(self.base_url)
 
     @property
     def is_configured(self) -> bool:
@@ -257,19 +284,32 @@ class Settings:
         if default not in enabled:
             enabled.insert(0, default)
 
+        raw_temperature = _env_float("LLM_TEMPERATURE", 0.7)
+        temperature = min(2.0, max(0.0, 0.7 if raw_temperature is None else raw_temperature))
+        raw_max_tokens = _env_int("LLM_MAX_TOKENS", None)
+        max_tokens = raw_max_tokens if raw_max_tokens is not None and raw_max_tokens > 0 else None
+        raw_tool_rounds = _env_int("LLM_MAX_TOOL_ROUNDS", 4)
+        max_tool_rounds = (
+            raw_tool_rounds if raw_tool_rounds is not None and raw_tool_rounds > 0 else 4
+        )
+        raw_timeout = _env_float("LLM_REQUEST_TIMEOUT", 120.0)
+        request_timeout = raw_timeout if raw_timeout is not None and raw_timeout > 0 else 120.0
+        raw_interval = _env_float("CHAT_STREAM_INTERVAL", 0.05)
+        stream_interval = raw_interval if raw_interval is not None and raw_interval >= 0 else 0.05
+
         return cls(
             providers=providers,
             default_provider=default,
             enabled_providers=tuple(enabled),
-            temperature=_env_float("LLM_TEMPERATURE", 0.7) or 0.0,
-            max_tokens=_env_int("LLM_MAX_TOKENS", None),
+            temperature=temperature,
+            max_tokens=max_tokens,
             system_prompt=_env("LLM_SYSTEM_PROMPT", DEFAULT_SYSTEM_PROMPT),
             enable_tools=_env_bool("LLM_ENABLE_TOOLS", True),
             show_reasoning=_env_bool("LLM_SHOW_REASONING", True),
             reasoning_effort=_env("LLM_REASONING_EFFORT", "").lower(),
-            max_tool_rounds=_env_int("LLM_MAX_TOOL_ROUNDS", 4) or 4,
-            request_timeout=_env_float("LLM_REQUEST_TIMEOUT", 120.0) or 120.0,
-            stream_interval=_env_float("CHAT_STREAM_INTERVAL", 0.05) or 0.0,
+            max_tool_rounds=max_tool_rounds,
+            request_timeout=request_timeout,
+            stream_interval=stream_interval,
             app_title=_env("APP_TITLE", "Reflex Chatbot"),
             welcome_title=_env("APP_WELCOME_TITLE", "¿En qué puedo ayudarte?"),
             welcome_subtitle=_env(

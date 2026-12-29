@@ -525,6 +525,24 @@ def test_describe_error_without_provider_and_truncation():
     assert len(llm.describe_error(RuntimeError("x" * 1000))) == 500
 
 
+def test_errors_redact_credentials_in_provider_url():
+    provider = Provider(
+        key="secret",
+        label="Secret LLM",
+        base_url="https://alice:topsecret@fake.invalid/v1",
+        api_key="",
+    )
+    error = openai.APIConnectionError(request=SimpleNamespace(headers={}))
+
+    described = llm.describe_error(error, provider)
+    failed = llm._failure(error, provider, "model-x")
+
+    assert "topsecret" not in described
+    assert "https://fake.invalid/v1" in described
+    assert "topsecret" not in failed
+    assert "https://fake.invalid/v1" in failed
+
+
 @pytest.mark.parametrize("when", ["create", "mid-stream"])
 @pytest.mark.parametrize(
     "error",

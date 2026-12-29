@@ -55,7 +55,7 @@ def describe_error(exc: BaseException, provider: Provider | None = None) -> str:
     if isinstance(exc, APITimeoutError):
         detail = "la petición excedió el tiempo de espera (LLM_REQUEST_TIMEOUT)"
     elif isinstance(exc, APIConnectionError):
-        target = provider.base_url if provider else "el servidor"
+        target = provider.display_url if provider else "el servidor"
         detail = f"no se pudo conectar con {target}"
     elif isinstance(exc, APIStatusError):
         message = ""
@@ -314,7 +314,7 @@ def _failure(exc: BaseException, provider: Provider, model: str) -> str:
     """Markdown shown in the thread when the request fails."""
     lines = [
         f"\n\n> **No se pudo obtener respuesta de {provider.label}** "
-        f"(`{model or 'sin modelo'}` en `{provider.base_url}`).",
+        f"(`{model or 'sin modelo'}` en `{provider.display_url}`).",
         ">",
         f"> {describe_error(exc, provider)}",
     ]
