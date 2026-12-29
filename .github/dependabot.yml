@@ -27,6 +27,16 @@ updates:
       interval: weekly
       day: monday
 
+  - package-ecosystem: bun
+    directory: /reflex.lock
+    target-branch: develop
+    schedule:
+      interval: weekly
+      day: monday
+    # Reflex manages frontend versions; disable routine version PRs so
+    # Dependabot uses Bun (instead of npm_and_yarn) for security updates only.
+    open-pull-requests-limit: 0
+
   - package-ecosystem: github-actions
     directory: /
     target-branch: develop

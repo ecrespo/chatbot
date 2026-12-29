@@ -129,7 +129,12 @@ def _status_error(status, body, cls=openai.APIStatusError, message="request fail
         return body
 
     response = SimpleNamespace(
-        status_code=status, headers={}, request=SimpleNamespace(), json=read_json
+        status_code=status,
+        headers={},
+        request=SimpleNamespace(headers={}),
+        history=[],
+        next_request=None,
+        json=read_json,
     )
     return cls(message, response=response, body=None)
 
@@ -481,11 +486,11 @@ def test_a_repeated_rejection_fails_instead_of_looping(monkeypatch, body):
     ("error", "expected"),
     [
         (
-            openai.APITimeoutError(request=SimpleNamespace()),
+            openai.APITimeoutError(request=SimpleNamespace(headers={})),
             "la petición excedió el tiempo de espera (LLM_REQUEST_TIMEOUT)",
         ),
         (
-            openai.APIConnectionError(request=SimpleNamespace()),
+            openai.APIConnectionError(request=SimpleNamespace(headers={})),
             "no se pudo conectar con http://fake.invalid/v1",
         ),
         (
@@ -514,7 +519,7 @@ def test_describe_error(error, expected):
 
 
 def test_describe_error_without_provider_and_truncation():
-    error = openai.APIConnectionError(request=SimpleNamespace())
+    error = openai.APIConnectionError(request=SimpleNamespace(headers={}))
 
     assert llm.describe_error(error) == "no se pudo conectar con el servidor"
     assert len(llm.describe_error(RuntimeError("x" * 1000))) == 500
@@ -524,8 +529,8 @@ def test_describe_error_without_provider_and_truncation():
 @pytest.mark.parametrize(
     "error",
     [
-        openai.APITimeoutError(request=SimpleNamespace()),
-        openai.APIConnectionError(request=SimpleNamespace()),
+        openai.APITimeoutError(request=SimpleNamespace(headers={})),
+        openai.APIConnectionError(request=SimpleNamespace(headers={})),
         _status_error(503, {"error": {"message": "overloaded"}}, openai.InternalServerError),
         RuntimeError("boom"),
     ],
