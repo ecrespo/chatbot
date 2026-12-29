@@ -216,13 +216,62 @@ def test_set_provider_label_changes_provider() -> None:
     ],
 )
 def test_setters(handler: str, argument: Any, attribute: str, expected: Any) -> None:
-    chat = make_state()
+    chat = make_state(models=["llama3", "qwen"])
     if isinstance(expected, bool):
         setattr(chat, attribute, not expected)
 
     call(chat, handler, argument)
 
     assert getattr(chat, attribute) == expected
+
+
+@pytest.mark.parametrize("model", ["unauthorized-model", "", None, 123])
+def test_set_model_rejects_unlisted_models(model: Any) -> None:
+    chat = make_state(models=["llama3", "qwen"], model="llama3")
+
+    call(chat, "set_model", model)
+
+    assert chat.model == "llama3"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ([-50], 0.0),
+        ([0], 0.0),
+        ([150], 1.5),
+        ([9999], 1.5),
+    ],
+)
+def test_set_temperature_clamps_bounds(raw: list[Any], expected: float) -> None:
+    chat = make_state(temperature=0.7)
+
+    call(chat, "set_temperature", raw)
+
+    assert chat.temperature == expected
+
+
+@pytest.mark.parametrize("raw", [[], [float("nan")], [float("inf")], ["bad"]])
+def test_set_temperature_ignores_invalid_values(raw: list[Any]) -> None:
+    chat = make_state(temperature=0.7)
+
+    call(chat, "set_temperature", raw)
+
+    assert chat.temperature == 0.7
+
+
+def test_base_url_redacts_embedded_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    secret_provider = Provider(
+        key="secret",
+        label="Secret AI",
+        base_url="https://alice:topsecret@api.example.invalid/v1",
+        api_key="",
+    )
+    monkeypatch.setattr(state, "get_provider", lambda _: secret_provider)
+    chat = make_state(provider="secret")
+
+    assert chat.base_url == "https://api.example.invalid/v1"
+    assert "topsecret" not in chat.base_url
 
 
 def test_new_conversation_resets_chat() -> None:

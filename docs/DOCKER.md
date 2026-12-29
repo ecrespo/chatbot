@@ -123,6 +123,9 @@ docker compose --profile ollama-gpu up -d    # NVIDIA GPU (nvidia-container-tool
 The browser connects to the backend over a WebSocket on the **same host and port**
 as the page. Therefore:
 
+- By default `docker-compose.yml` binds the chatbot to **127.0.0.1 only**
+  (since it has no built-in authentication). Set `CHATBOT_BIND=0.0.0.0` in
+  `.env` to expose it on the LAN, or keep `127.0.0.1` behind a reverse proxy.
 - Change the port with `PORT` (same number inside and outside): `PORT=8080 docker compose up -d`.
 - If you publish on a different external port (`-p 80:3000`) or behind a proxy/domain,
   set `REFLEX_API_URL` to the public URL, e.g. `REFLEX_API_URL=https://chat.mydomain.com`.
