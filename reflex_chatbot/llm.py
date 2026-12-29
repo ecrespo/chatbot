@@ -19,8 +19,7 @@ import json
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-import httpx
-from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI
+from openai import APIConnectionError, APIStatusError, APITimeoutError, AsyncOpenAI, Timeout
 from reflex_assistant_ui import tool_call_part
 
 from .settings import Provider, settings
@@ -44,7 +43,7 @@ def _client(provider: Provider) -> AsyncOpenAI:
             # The SDK insists on a key; local servers ignore it.
             api_key=provider.api_key or "not-needed",
             default_headers=provider.headers or None,
-            timeout=httpx.Timeout(settings.request_timeout, connect=10.0),
+            timeout=Timeout(settings.request_timeout, connect=10.0),
             max_retries=1,
         )
         _clients[provider.key] = client
@@ -166,7 +165,11 @@ async def stream_chat(
     conversation = list(messages)
     feature_key = (provider.key, model)
 
-    for _round in range(settings.max_tool_rounds):
+    # Only tool rounds count: a retry without a rejected feature is free, and
+    # each of those can happen only once because the pair is remembered.
+    rounds = 0
+    separator = ""  # pending between text before and after a tool call
+    while rounds < settings.max_tool_rounds:
         with_tools = use_tools and feature_key not in _NO_TOOLS
         with_effort = bool(reasoning_effort) and feature_key not in _NO_REASONING_EFFORT
 
@@ -208,7 +211,8 @@ async def stream_chat(
                                 yield {"reasoning": piece}
                             else:
                                 text += piece
-                                yield piece
+                                yield separator + piece
+                                separator = ""
 
                     for call in delta.tool_calls or []:
                         index = call.index if call.index is not None else len(calls)
@@ -241,7 +245,8 @@ async def stream_chat(
                 yield {"reasoning": piece}
             else:
                 text += piece
-                yield piece
+                yield separator + piece
+                separator = ""
 
         if not calls:
             return
@@ -249,7 +254,7 @@ async def stream_chat(
         # Replay the model's tool calls, run them, and hand the results back.
         ordered = [calls[i] for i in sorted(calls)]
         for number, call in enumerate(ordered):
-            call["id"] = call["id"] or f"call_{_round}_{number}"
+            call["id"] = call["id"] or f"call_{rounds}_{number}"
         conversation.append(
             {
                 "role": "assistant",
@@ -270,12 +275,18 @@ async def stream_chat(
                 args = json.loads(call["arguments"]) if call["arguments"].strip() else {}
                 if not isinstance(args, dict):
                     args = {"value": args}
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
                 args = {}
             part = tool_call_part(call["name"], args, tool_call_id=call["id"])
             yield {"tool_call": part}
 
             result = await run_tool(call["name"], args)
+            # Serialise before the UI sees it, so it and the model always agree.
+            try:
+                content = json.dumps(result, ensure_ascii=False, default=str)
+            except (ValueError, TypeError, OverflowError, RecursionError) as exc:
+                result = {"error": f"resultado no serializable ({type(exc).__name__})"}
+                content = json.dumps(result, ensure_ascii=False)
             yield {
                 "tool_call": {
                     **part,
@@ -287,11 +298,14 @@ async def stream_chat(
                 {
                     "role": "tool",
                     "tool_call_id": call["id"],
-                    "content": json.dumps(result, ensure_ascii=False, default=str),
+                    "content": content,
                 }
             )
-        # A separator so text after the tools does not glue onto text before.
-        text = ""
+        # The UI keeps the text around a tool call in separate parts, which
+        # ``message_text`` later joins as is: separate them if more text comes.
+        if text.strip():
+            separator = "\n\n"
+        rounds += 1
 
     yield "\n\n> Se detuvo tras demasiadas rondas de herramientas."
 
