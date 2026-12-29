@@ -9,7 +9,7 @@
 #  Releases are built for amd64 + arm64 by .github/workflows/release.yml.
 # ---------------------------------------------------------------------
 ARG PYTHON_VERSION=3.13
-ARG UV_VERSION=0.12
+ARG UV_VERSION=0.14
 
 FROM ghcr.io/astral-sh/uv:${UV_VERSION} AS uv
 

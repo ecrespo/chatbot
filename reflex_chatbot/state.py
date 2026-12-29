@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -10,6 +11,9 @@ from reflex_assistant_ui import AssistantUIState
 
 from . import llm
 from .settings import get_provider, settings
+
+_MIN_TEMPERATURE = 0.0
+_MAX_TEMPERATURE = 1.5
 
 
 def _provider_options() -> list[dict[str, str]]:
@@ -56,7 +60,7 @@ class ChatState(AssistantUIState, rx.State):
 
     @rx.var
     def base_url(self) -> str:
-        return get_provider(self.provider).base_url
+        return get_provider(self.provider).display_url
 
     @rx.var
     def status_label(self) -> str:
@@ -112,20 +116,31 @@ class ChatState(AssistantUIState, rx.State):
 
     @rx.event
     def set_model(self, model: str):
-        self.model = model
+        """Select a model only if it is offered for the active provider."""
+        if isinstance(model, str) and model in self.models:
+            self.model = model
 
     @rx.event
     def set_temperature(self, value: list[int | float]):
         """Slider handler: Reflex sends a one-element list."""
-        self.temperature = round(float(value[0]) / 100, 2)
+        if not value:
+            return
+        try:
+            raw = float(value[0])
+        except (TypeError, ValueError):
+            return
+        if not math.isfinite(raw):
+            return
+        clamped = min(_MAX_TEMPERATURE, max(_MIN_TEMPERATURE, raw / 100))
+        self.temperature = round(clamped, 2)
 
     @rx.event
     def toggle_tools(self, value: bool):
-        self.enable_tools = value
+        self.enable_tools = bool(value)
 
     @rx.event
     def toggle_reasoning(self, value: bool):
-        self.show_reasoning = value
+        self.show_reasoning = bool(value)
 
     @rx.event
     def new_conversation(self):
