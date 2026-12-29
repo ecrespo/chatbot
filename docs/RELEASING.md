@@ -16,6 +16,7 @@ plus a GitHub release with the distribution files and generated notes.
 | `quality.yml` | push / PR to `main`, `develop` | ruff, `uv lock --check`, pytest, builds the wheel and compiles the app from it, validates every compose profile, builds the image and checks `/ping` |
 | `security.yml` | push / PR, weekly | gitleaks, bandit, pip-audit, hadolint, CodeQL, dependency review (PRs) |
 | `release.yml` | tag `vX.Y.Z` | quality + security → build → **PyPI** and **Docker Hub** (amd64 and arm64 on native runners, joined in one manifest) in parallel → GitHub release |
+| `docker-publish.yml` | weekly (Sunday) / manual (`workflow_dispatch`) | quality + security → cache-free multi-arch Docker rebuild & push to **Docker Hub** (refreshes OS security patches without cutting a PyPI release; supports optional custom `tag`) |
 | `dockerhub-description.yml` | push to `main` touching `docs/DOCKER.md` | updates the Docker Hub description |
 | Dependabot | weekly | PRs to `develop` for `uv.lock`, the Docker base images, compose images and GitHub Actions |
 

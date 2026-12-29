@@ -19,6 +19,7 @@ Files:
 | `docker-compose.yml` | The chatbot plus optional Ollama services, selected with **profiles** |
 | `Makefile` | Shortcuts: `up`, `up-ollama`, `up-gpu`, `down`, `docker-build`, `docker-push`, `docker-buildx`… |
 | `.github/workflows/release.yml` | Publishes to Docker Hub (and PyPI) when a `vX.Y.Z` tag is pushed |
+| `.github/workflows/docker-publish.yml` | Weekly (Sunday) and manual multi-arch rebuild/push to Docker Hub for OS security patches |
 | `.github/workflows/dockerhub-description.yml` | Syncs this page to the Docker Hub description when it changes on `main` |
 
 ---
@@ -165,7 +166,12 @@ With an Ollama profile, pass the same `--profile` (or keep `COMPOSE_PROFILES` in
 
 Releases are published automatically by `.github/workflows/release.yml` when a
 `vX.Y.Z` tag is pushed, together with the PyPI package — see
-**[RELEASING.md](RELEASING.md)**. The workflow logs in with the `DOCKERHUB_TOKEN`
+**[RELEASING.md](RELEASING.md)**. Between releases,
+`.github/workflows/docker-publish.yml` rebuilds and republishes the multi-arch
+image every Sunday without layer cache (and on demand via *Actions → Docker Hub
+publish → Run workflow*, optionally with a custom tag such as `edge`) so the
+image picks up base-OS security updates without cutting a new PyPI version. The
+workflow logs in with the `DOCKERHUB_TOKEN`
 secret (a personal access token with *Read, Write & Delete* scope), pushes the
 `X.Y.Z`, `X.Y` and `latest` tags and updates the repository description from this
 file. Edits to this page merged into `main` are synced to Docker Hub by
